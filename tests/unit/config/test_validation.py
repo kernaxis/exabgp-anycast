@@ -409,9 +409,31 @@ def test_loopback_backend_may_announce_self(tmp_path: Path) -> None:
         "vip": "10.200.100.30",
         "backend": "127.0.0.1",
         "next_hop": "self",
+        "vip_target": "host",
     }
 
     load_config(write_config(tmp_path, config))
+
+
+def test_ipv6_loopback_host_backend_may_use_explicit_next_hop(tmp_path: Path) -> None:
+    config = base_config()
+    config["services"]["web"]["ipv6"].update(
+        backend="::1", next_hop="fd00:200:59::10", vip_target="host"
+    )
+    load_config(write_config(tmp_path, config))
+
+
+@pytest.mark.parametrize(
+    ("family", "backend", "next_hop"),
+    [("ipv4", "127.0.0.1", "self"), ("ipv6", "::1", "fd00:200:59::10")],
+)
+def test_loopback_container_backend_is_rejected(
+    tmp_path: Path, family: str, backend: str, next_hop: str
+) -> None:
+    config = base_config()
+    config["services"]["web"][family].update(backend=backend, next_hop=next_hop)
+    with pytest.raises(ConfigError, match="loopback"):
+        load_config(write_config(tmp_path, config))
 
 
 def test_unquoted_date_is_a_config_error_not_a_crash(tmp_path: Path) -> None:

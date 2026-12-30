@@ -18,7 +18,7 @@ The loader rejects duplicate keys, aliases, tags, unknown keys and invalid types
 
 Effective settings are resolved from defaults, then service, then family (root routing is the routing default). Healthcheck objects merge by field, including nested objects; lists are replaced. Explicit null is rejected for inheritable objects. MED defaults to 100; explicit `med: null` omits the attribute.
 
-`vip_target` is `host` or `container` and must resolve for every family. `next_hop` is `backend`, `self`, or an explicit address of the advertised family. A loopback backend cannot be advertised as the next hop; `self` is valid only for the BGP session's own address family. The local route gateway and the BGP next hop are distinct.
+`vip_target` is `host` or `container` and must resolve for every family. `next_hop` is `backend`, `self`, or an explicit address of the advertised family. A loopback backend is allowed only for a host-target service and cannot be advertised as the next hop; `self` is valid only for the BGP session's own address family. The local route gateway and the BGP next hop are distinct.
 
 ## Healthchecks
 
@@ -52,7 +52,7 @@ The same scheme checks the backend and the VIP in its expected namespace. A loca
 
 Use an exclusive route protocol identifier and dedicated VIPs. A managed container VIP has a host route towards the backend; a host VIP uses its local kernel route. External routing changes no routes, including cleanup. Discovery compares normalized addresses, deduplicates namespace identities and refuses ambiguous placement. Namespace FDs are pinned during operations and observations are revalidated. Reconciliation only touches resources matching the controller's ownership signature; reserve those signatures exclusively. See [decisions](decisions.md).
 
-No route is announced without evidence of correct placement and both probes. IPv4 and IPv6 decisions are independent. Structural failure causes immediate withdrawal; application failures use the configured fall threshold. On DOWN, managed routes and host VIPs are removed; a container VIP can remain while the backend is uniquely placed. Withdrawal is requested before cleanup; there is no guarantee of instant peer convergence. Administrative shutdown drains for the configured interval; a failure does not delay withdrawal. Keep BGP peer timers and graceful restart policy consistent with these requirements.
+No route is announced without evidence of correct placement and both probes. IPv4 and IPv6 decisions are independent. Structural failure causes immediate withdrawal; application failures use the configured fall threshold. On DOWN, managed routes and host VIPs are removed; a container VIP can remain while the backend is uniquely placed. A recovering backend can temporarily acquire its local path for the VIP probe, but a failed verdict while down removes that path again. A destructive plan affecting an announced family requests BGP withdrawal before applying removals; if withdrawal is rejected, the controller stops rather than proceeding with the plan. There is no guarantee of instant peer convergence. Administrative shutdown drains for the configured interval; a failure does not delay withdrawal. Keep BGP peer timers and graceful restart policy consistent with these requirements.
 
 ## Validation and deployment
 

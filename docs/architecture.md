@@ -14,7 +14,7 @@ tini (PID 1)
           └─ anycast-bgp-bridge (stdin/stdout ↔ UNIX socket)
 ```
 
-A cycle checks direct backend paths, reconciles the desired dataplane, probes each local VIP and advances the lifecycle per service and address family. Announcements/withdrawals follow the resulting state. Withdrawal is followed by immediate reconciliation.
+A cycle checks direct backend paths, reconciles the desired dataplane, probes each local VIP and advances the lifecycle per service and address family. Announcements/withdrawals follow the resulting state. A destructive plan for an advertised family withdraws that family before applying mutations, then replans against the same pinned observation. After probing, speculative local paths are removed for families that remain down.
 
 | Module | Responsibility |
 | --- | --- |

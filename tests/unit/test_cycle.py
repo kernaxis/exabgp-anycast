@@ -15,10 +15,22 @@ from anycast.config import ResolvedConfig, load_config
 from anycast.config.checks import Healthcheck
 from anycast.config.types import IPAddress
 from anycast.cycle import Controller
-from anycast.dataplane import FamilyKey, Issue, Outcome, Problem, Want
+from anycast.dataplane import (
+    AppliedStore,
+    BeforeApply,
+    FamilyKey,
+    Issue,
+    Outcome,
+    Plan,
+    Problem,
+    Want,
+    reconcile,
+)
+from anycast.netns.discovery import Discovery
 from anycast.netns.inventory import Inventory
 from anycast.probe import Deadline, Endpoint, ProbeResult
 
+from .dataplane.kernel import FakeKernel, Link
 from .factory import base_config, write_config
 from .fakes import interface, namespace
 
@@ -75,7 +87,9 @@ class FakeDataplane:
     misplace: bool = False  # VIPs end up somewhere else (T20)
     calls: list[dict[FamilyKey, Want]] = field(default_factory=list)
 
-    def __call__(self, wants: Mapping[FamilyKey, Want]) -> Outcome:
+    def __call__(self, wants: Mapping[FamilyKey, Want], before_apply: BeforeApply) -> Outcome:
+        if (revised := before_apply(Plan(issues=self.issues))) is not None:
+            wants = revised
         self.calls.append(dict(wants))
         vips = [vip for key, vip in ((V4, VIP4), (V6, VIP6)) if wants[key].vip]
         backends = interface("eth0", "10.200.59.10/24", "fd00:200:59::10/64")
@@ -156,6 +170,123 @@ def test_vip_failure_prevents_announcement(world: World) -> None:
     world.cycles(3)
     assert all("10.200.100.30/32" not in command for command in world.bgp.sent)
     assert world.state(V4) == "down"
+
+
+def test_vip_only_failure_removes_managed_route_and_recovers(world: World) -> None:
+    world.cycles(2)
+    world.network.down.add(VIP4)
+    world.cycles(1)
+    assert world.state(V4) == "falling"
+    assert world.dataplane.calls[-1][V4].route
+    world.cycles(1)
+    assert world.state(V4) == "down"
+    assert world.bgp.sent[-1] == WITHDRAW4
+    assert world.dataplane.calls[-1][V4] == Want(vip=True, route=False)
+    assert world.state(V6) == "up"
+    world.cycles(1)
+    assert world.dataplane.calls[-1][V4] == Want(vip=True, route=False)
+    world.network.down.remove(VIP4)
+    world.cycles(1)
+    assert world.state(V4) == "rising"
+    world.cycles(1)
+    assert world.state(V4) == "up"
+    assert world.bgp.sent[-1] == ANNOUNCE4
+
+
+def test_host_loopback_vip_only_failure_removes_host_vip(
+    tmp_path: Path, executor: ThreadPoolExecutor
+) -> None:
+    data = base_config()
+    data["routing"] = {"mode": "managed"}
+    data["defaults"] = {"vip_target": "host"}
+    data["runtime"] = {"state_dir": str(tmp_path)}
+    data["services"]["web"]["ipv4"].update(backend="127.0.0.1", next_hop="self")
+    data["services"]["web"]["ipv6"].update(backend="::1", next_hop="fd00:200:59::10")
+    config = load_config(write_config(tmp_path, data))
+    network, bgp = FakeNetwork(), FakeBgp()
+    controller = Controller(config, network, bgp, executor)
+    kernel = FakeKernel()
+    kernel.address(None, "lo", "127.0.0.1/8")
+    kernel.address(None, "lo", "::1/128")
+    store = AppliedStore(tmp_path)
+
+    def converge(wants: Mapping[FamilyKey, Want], before_apply: BeforeApply) -> Outcome:
+        return reconcile(
+            config,
+            wants,
+            kernel,
+            store,
+            Discovery([]),
+            lambda _: True,
+            before_apply=before_apply,
+        )
+
+    controller.cycle(converge)
+    controller.cycle(converge)
+    assert controller.states[V4].announced
+    assert controller.states[V6].announced
+    assert kernel.has(None, "lo", f"{VIP4}/32")
+    network.down.add(VIP4)
+    controller.cycle(converge)
+    assert kernel.has(None, "lo", f"{VIP4}/32")
+    controller.cycle(converge)
+    assert WITHDRAW4 in bgp.sent
+    assert not kernel.has(None, "lo", f"{VIP4}/32")
+    assert kernel.has(None, "lo", f"{VIP6}/128")
+    assert kernel.has(None, "lo", "127.0.0.1/8")
+    controller.cycle(converge)
+    assert not kernel.has(None, "lo", f"{VIP4}/32")
+    network.down.remove(VIP4)
+    controller.cycle(converge)
+    controller.cycle(converge)
+    assert controller.states[V4].announced
+    assert kernel.has(None, "lo", f"{VIP4}/32")
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_withdrawal_precedes_real_reconcile_removal(
+    tmp_path: Path, executor: ThreadPoolExecutor, reject: bool
+) -> None:
+    data = base_config()
+    data["routing"] = {"mode": "managed"}
+    data["runtime"] = {"state_dir": str(tmp_path)}
+    config = load_config(write_config(tmp_path, data))
+    network, bgp = FakeNetwork(), FakeBgp()
+    controller = Controller(config, network, bgp, executor)
+    ns = namespace("web", 1)
+    kernel = FakeKernel()
+    kernel.add_namespace(ns, eth0=Link(addresses=["10.200.59.10/24", "fd00:200:59::10/64"]))
+    store = AppliedStore(tmp_path)
+
+    def converge(wants: Mapping[FamilyKey, Want], before_apply: BeforeApply) -> Outcome:
+        return reconcile(
+            config, wants, kernel, store, Discovery([ns]), lambda _: True, before_apply=before_apply
+        )
+
+    controller.cycle(converge)
+    controller.cycle(converge)
+    assert controller.states[V4].announced
+    assert kernel.has(ns.fd, "lo", f"{VIP4}/32")
+    kernel.links[ns.fd]["eth0"].addresses.remove("10.200.59.10/24")
+    bgp.reject = reject
+    mutations = len(kernel.mutations())
+
+    def assert_withdrawn(_kernel: FakeKernel, argv: tuple[str, ...]) -> None:
+        if "del" in argv and f"{VIP4}/32" in argv:
+            assert WITHDRAW4 in bgp.sent, "local path removed before BGP withdrawal"
+
+    kernel.before = assert_withdrawn
+    if reject:
+        with pytest.raises(CommandRejected):
+            controller.cycle(converge)
+        assert len(kernel.mutations()) == mutations
+        assert kernel.has(ns.fd, "lo", f"{VIP4}/32")
+    else:
+        controller.cycle(converge)
+        assert WITHDRAW4 in bgp.sent
+        assert not kernel.has(ns.fd, "lo", f"{VIP4}/32")
+        assert controller.states[V6].announced
+        assert WITHDRAW6 not in bgp.sent
 
 
 def test_misplaced_vip_is_never_probed(world: World) -> None:

@@ -32,6 +32,8 @@ from .plan import (
 )
 from .state import AppliedStore
 
+type BeforeApply = Callable[[Plan], Mapping[FamilyKey, Want] | None]
+
 
 @dataclass
 class Outcome:
@@ -57,6 +59,8 @@ def reconcile(
     store: AppliedStore,
     discovery: Discovery,
     is_current: Callable[[PinnedNamespace], bool],
+    *,
+    before_apply: BeforeApply | None = None,
 ) -> Outcome:
     """Converge the dataplane once. The caller holds the instance lock.
 
@@ -68,6 +72,12 @@ def reconcile(
     complete = not (discovery.unopened or inventory.unreadable)
     applied = store.load()
     plan = make_plan(config, wants, inventory, routes, applied, complete=complete)
+    # The controller must withdraw affected advertisements before a destructive plan is
+    # applied. A rejected withdrawal propagates before either recording or mutating anything.
+    # Replan on the same pinned observation if a withdrawal changes the desired local paths.
+    if before_apply is not None and (revised := before_apply(plan)) is not None:
+        wants = revised
+        plan = make_plan(config, wants, inventory, routes, applied, complete=complete)
 
     recorded = plan.recorded(applied)
     if recorded != applied:  # remembered before installing, so a crash cannot orphan it

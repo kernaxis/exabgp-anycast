@@ -1,9 +1,15 @@
 """Route removal on Linux 4.4, whose IPv6 deletion may ignore the protocol."""
 
-from anycast.dataplane.mutate import Mutator
-from anycast.dataplane.plan import RemoveRoute
+from ipaddress import ip_address
+
+import pytest
+
+from anycast.dataplane.mutate import MutationError, Mutator
+from anycast.dataplane.plan import AddVip, RemoveRoute
+from anycast.netns.inventory import HOST, Location
 from anycast.netns.iproute import Iproute
 
+from ..fakes import namespace
 from .kernel import FakeKernel
 
 VIP = "fd00:200:100::10/128"
@@ -37,3 +43,25 @@ def test_route_without_a_metric_is_removed_as_before() -> None:
 
     assert kernel.routes == []
     assert "metric" not in kernel.mutations()[0]
+
+
+@pytest.mark.parametrize(
+    ("backend", "vip", "family"),
+    [("127.0.0.1/8", "192.0.2.10", "ipv4"), ("::1/128", "fd00::10", "ipv6")],
+)
+def test_mutator_accepts_host_loopback_but_not_container(
+    backend: str, vip: str, family: str
+) -> None:
+    kernel = FakeKernel()
+    backend_ip = ip_address(backend.split("/")[0])
+    vip_ip = ip_address(vip)
+    key = ("web", family)
+    kernel.address(None, "lo", backend)
+    mutator = Mutator(kernel, OURS, lambda namespace: True)
+    mutator.apply(AddVip(key, HOST, vip_ip, backend_ip))  # type: ignore[arg-type]
+    assert kernel.has(None, "lo", f"{vip}/{vip_ip.max_prefixlen}")
+    ns = namespace("web", 1)
+    kernel.add_namespace(ns)
+    kernel.address(ns.fd, "lo", backend)
+    with pytest.raises(MutationError):
+        mutator.apply(AddVip(key, Location(ns), vip_ip, backend_ip))  # type: ignore[arg-type]

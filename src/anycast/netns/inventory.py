@@ -85,10 +85,11 @@ class BackendPlacement:
 def locate_backend(
     inventory: Inventory, backend: IPAddress, *, container: bool
 ) -> BackendPlacement:
-    """Find the namespace holding `backend` on a usable, non-loopback interface.
+    """Find the namespace holding `backend` on a usable interface.
 
     A container backend must be in exactly one discovered namespace; a host backend must be in the
-    host namespace. Loopback interfaces are ignored: a VIP lives there, not a backend.
+    host namespace, where a loopback-only service is valid. Ignore loopback interfaces only
+    for container targets, to avoid confusing a container VIP with its backend.
     """
     matches: list[Location] = []
     unusable: list[tuple[Location, Address]] = []
@@ -96,7 +97,7 @@ def locate_backend(
         if location.is_host == container:  # host target: host only; container: every other one
             continue
         for interface in interfaces:
-            if interface.is_loopback:
+            if container and interface.is_loopback:
                 continue
             for address in interface.addresses:
                 if address.ip != backend:

@@ -48,7 +48,7 @@ class Mutator:
         namespace = action.location.namespace
         vip = action.vip
         before = self._addresses(namespace)
-        if not _holds_backend(before, action.backend):
+        if not _holds_backend(before, action.backend, container=namespace is not None):
             raise MutationError(f"backend {action.backend} left {action.location}")
         if _find(before, vip):
             raise MutationError(f"{vip} appeared in {action.location} meanwhile")
@@ -126,10 +126,12 @@ def _present(interfaces: tuple[Interface, ...], target: Address) -> bool:
     )
 
 
-def _holds_backend(interfaces: tuple[Interface, ...], backend: IPAddress) -> bool:
-    """Same criteria as placement: a usable address on an up, non-loopback interface."""
+def _holds_backend(
+    interfaces: tuple[Interface, ...], backend: IPAddress, *, container: bool
+) -> bool:
+    """Same criteria as placement, including host-only loopback backends."""
     return any(
-        interface.up and not interface.is_loopback and address.usable
+        interface.up and (not container or not interface.is_loopback) and address.usable
         for interface in interfaces
         for address in interface.addresses
         if address.ip == backend

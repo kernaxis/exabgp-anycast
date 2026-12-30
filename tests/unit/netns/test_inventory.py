@@ -136,6 +136,15 @@ def test_backend_on_loopback_is_ignored() -> None:
     assert placement.status is BackendStatus.ABSENT
 
 
+@pytest.mark.parametrize("backend", ["127.0.0.1/8", "::1/128"])
+def test_host_loopback_backend_is_accepted(backend: str) -> None:
+    lo = interface("lo", backend)
+    ip = lo.addresses[0].ip
+    inventory = _inventory((NS10, (lo,)), host=(lo,))
+    assert locate_backend(inventory, ip, container=False).location == HOST
+    assert locate_backend(inventory, ip, container=True).status is BackendStatus.ABSENT
+
+
 def test_host_target_looks_only_at_the_host() -> None:
     inventory = _inventory(
         (NS10, (interface("eth0", "192.0.2.10/24"),)),

@@ -132,12 +132,14 @@ def _resolve_family(
     before = issues.count
     defaults = document.defaults
 
+    vip_target = config.vip_target or service.vip_target or defaults.vip_target
     _check_address((*path, "vip"), config.vip, family, issues, allow_loopback=False)
-    _check_address((*path, "backend"), config.backend, family, issues, allow_loopback=True)
+    _check_address(
+        (*path, "backend"), config.backend, family, issues, allow_loopback=vip_target == "host"
+    )
     if config.vip == config.backend:
         issues.add((*path, "vip"), "must differ from the backend")
 
-    vip_target = config.vip_target or service.vip_target or defaults.vip_target
     if vip_target is None:
         issues.add(path, "vip_target is not set at family, service or defaults level")
     routing = config.routing or service.routing or document.routing
@@ -170,9 +172,12 @@ def _check_address(
     if family_of(address) != family:
         issues.add(path, f"must be an {family} address")
         return
-    problem = _unusable_reason(address)
-    if problem is None and not allow_loopback and address.is_loopback:
-        problem = "a loopback address"
+    # IPv6 ::1 is also described as reserved by ipaddress. Treat loopback by the
+    # explicit placement rule, rather than accidentally rejecting valid host services.
+    if address.is_loopback:
+        problem = None if allow_loopback else "a loopback address"
+    else:
+        problem = _unusable_reason(address)
     if problem is not None:
         issues.add(path, f"must not be {problem}")
 

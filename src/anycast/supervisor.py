@@ -36,6 +36,7 @@ from .config import ResolvedConfig
 from .cycle import Controller, HostNetwork, describe
 from .dataplane import (
     AppliedStore,
+    BeforeApply,
     FamilyKey,
     Outcome,
     StateError,
@@ -333,7 +334,7 @@ class _Supervisor:
         try:
             with discover(namespace_dir) as discovery:
 
-                def converge(wants: Mapping[FamilyKey, Want]) -> Outcome:
+                def converge(wants: Mapping[FamilyKey, Want], before_apply: BeforeApply) -> Outcome:
                     return reconcile(
                         config,
                         wants,
@@ -341,6 +342,7 @@ class _Supervisor:
                         self._store,
                         discovery,
                         lambda namespace: still_named(namespace_dir, namespace),
+                        before_apply=before_apply,
                     )
 
                 return controller.cycle(converge)

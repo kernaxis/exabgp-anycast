@@ -2,12 +2,12 @@
 
 Order matters (ADR-0006):
 1. backends are probed from the host, after a check that the host reaches them directly;
-2. the dataplane converges on what each family wants (the local path appears as soon as its
-   backend answers, so the VIP can be probed before anything is announced);
+2. plan the dataplane and withdraw affected advertisements before destructive changes;
+   a temporary local path allows probing a recovering VIP before any announcement;
 3. VIPs are probed only where they are installed, from inside that namespace (T20);
 4. each family takes one step; announcements and withdrawals follow the change of `announced`;
-5. after a withdrawal the dataplane converges again at once, so the local path is removed
-   without waiting for the next cycle (drain is zero on failure, D3).
+5. converge on the final health state, removing speculative paths after failed probes and
+   withdrawing any newly affected announcements before destructive changes.
 
 All I/O goes through `Network` (probes and host routes), the `reconcile` callable and the BGP
 channel, so the cycle is tested with fakes and a fake clock.
@@ -25,9 +25,9 @@ from .bgp import CommandRejected, announce_command, withdraw_command
 from .config import FamilyService, ResolvedConfig
 from .config.checks import Healthcheck
 from .config.types import IPAddress
-from .dataplane import FamilyKey, Outcome, Want, vip_installed
+from .dataplane import BeforeApply, FamilyKey, Outcome, Plan, Want, vip_installed
 from .dataplane.plan import Action, AddRoute, AddVip, RemoveRoute, RemoveVip
-from .lifecycle import BLOCKED, DOWN, FamilyState, Verdict, interval, step, want
+from .lifecycle import BLOCKED, DOWN, FamilyState, Verdict, interval, steady_want, step, want
 from .netns.inventory import BackendStatus, locate_backend
 from .netns.iproute import Iproute, IprouteError
 from .probe import Deadline, Endpoint, ProbeResult, probe
@@ -36,7 +36,7 @@ from .system.commands import CommandError
 
 log = logging.getLogger("anycast.cycle")
 
-type Reconcile = Callable[[Mapping[FamilyKey, Want]], Outcome]
+type Reconcile = Callable[[Mapping[FamilyKey, Want], BeforeApply], Outcome]
 
 
 class Network(Protocol):
@@ -127,19 +127,38 @@ class Controller:
         """
         backends = self._probe_backends()
         backend_ok = {key: result.verdict is Verdict.OK for key, result in backends.items()}
-        outcome = reconcile(self._wants(backend_ok))
-        self._log_dataplane(outcome)
-        vips = self._probe_vips(backends, outcome)
+        withdrawn: set[FamilyKey] = set()
 
-        withdrawn: list[FamilyService] = []
+        # Structural backend failures are already known, before planning or VIP probing.
         for entry in self._entries:
             key = _key(entry)
+            if (
+                self.states[key].announced
+                and backends[key].verdict is Verdict.STRUCTURAL
+                and self._advance(entry, backends[key])
+            ):
+                withdrawn.add(key)
+
+        probe_wants = self._wants(backend_ok)
+        outcome = reconcile(probe_wants, self._before_apply(probe_wants, withdrawn))
+        self._log_dataplane(outcome)
+        vips = self._probe_vips(backends, outcome, withdrawn)
+
+        for entry in self._entries:
+            key = _key(entry)
+            # Structural withdrawal during planning is final for this cycle. A refreshed
+            # placement cannot silently bypass a fresh recovery sequence.
+            if key in withdrawn:
+                continue
             result = self._judge(key, backends[key], vips.get(key), outcome)
             if self._advance(entry, result):
-                withdrawn.append(entry)
+                withdrawn.add(key)
+
+        final_wants = {_key(e): steady_want(e, self.states[_key(e)]) for e in self._entries}
+        if withdrawn or final_wants != probe_wants:
+            self._log_dataplane(reconcile(final_wants, self._before_apply(final_wants, withdrawn)))
         if withdrawn:
-            self._log_dataplane(reconcile(self._wants(backend_ok)))
-            self._report_fallbacks(withdrawn)
+            self._report_fallbacks([e for e in self._entries if _key(e) in withdrawn])
         return self.next_interval()
 
     def fail_all(self, reason: str) -> None:
@@ -176,15 +195,50 @@ class Controller:
         results.update(self._collect("backend", pending))
         return results
 
+    def _before_apply(
+        self, wants: Mapping[FamilyKey, Want], withdrawn: set[FamilyKey]
+    ) -> BeforeApply:
+        """Withdraw advertised families whose observed plan is structural or destructive.
+
+        This runs inside reconciliation before any mutation. Replanning drops the temporary
+        local path for each withdrawn family but preserves its desired container VIP.
+        """
+
+        def guard(plan: Plan) -> Mapping[FamilyKey, Want] | None:
+            removals = {
+                action.key
+                for action in plan.actions
+                if isinstance(action, (RemoveVip, RemoveRoute)) and action.key is not None
+            }
+            revised = dict(wants)
+            changed = False
+            for entry in self._entries:
+                key = _key(entry)
+                issues = plan.issues.get(key, [])
+                if not self.states[key].announced or not (issues or key in removals):
+                    continue
+                reason = "; ".join(issue.reason for issue in issues) or "local path must be removed"
+                if self._advance(entry, Result(Verdict.STRUCTURAL, reason)):
+                    withdrawn.add(key)
+                    revised[key] = steady_want(entry, self.states[key])
+                    changed = True
+            return revised if changed else None
+
+        return guard
+
     def _probe_vips(
-        self, backends: Mapping[FamilyKey, Result], outcome: Outcome
+        self, backends: Mapping[FamilyKey, Result], outcome: Outcome, withdrawn: set[FamilyKey]
     ) -> dict[FamilyKey, Result]:
         """VIPs of families whose backend answered and whose dataplane is clean."""
         results: dict[FamilyKey, Result] = {}
         pending: dict[FamilyKey, Future[ProbeResult]] = {}
         for entry in self._entries:
             key = _key(entry)
-            if backends[key].verdict is not Verdict.OK or not outcome.healthy(key):
+            if (
+                key in withdrawn
+                or backends[key].verdict is not Verdict.OK
+                or not outcome.healthy(key)
+            ):
                 continue
             container = entry.vip_target == "container"
             placement = locate_backend(outcome.inventory, entry.backend, container=container)

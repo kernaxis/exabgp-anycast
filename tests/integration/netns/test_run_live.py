@@ -224,6 +224,42 @@ def test_announced_with_exact_attributes_then_withdrawn_on_failure(
         assert events.count("withdraw") == 1
 
 
+def test_vip_only_failure_withdraws_and_removes_the_local_route(
+    site: Site, bird: Bird, bridge: Path, web: Netns
+) -> None:
+    """The backend remains reachable, but a failed VIP must not keep the local route."""
+    config = write_config(site, {"web": (VIP, BACKEND)})
+    web.ip("addr", "add", PREFIX, "dev", "lo")
+    with serving(web, "http", BACKEND, PORT), ExitStack() as vip_server:
+        vip_server.enter_context(serving(web, "http", VIP, PORT))
+        with controller(site, config, bridge) as running:
+            wait_route(bird, PREFIX, present=True, running=running)
+            assert [r["gateway"] for r in routes_to(PREFIX)] == [BACKEND]
+            vip_server.close()
+            wait_route(bird, PREFIX, present=False, running=running)
+            wait_until(lambda: routes_to(PREFIX) == [], what="failed VIP route removed", timeout=10)
+            assert lo_addresses(web) == [PREFIX]  # container VIP remains for recovery
+            with serving(web, "http", VIP, PORT):
+                wait_route(bird, PREFIX, present=True, running=running)
+                assert [r["gateway"] for r in routes_to(PREFIX)] == [BACKEND]
+
+
+def test_host_loopback_backend_announces_a_host_vip(site: Site, bird: Bird, bridge: Path) -> None:
+    """A host service can use an actual loopback backend and a reachable BGP next hop."""
+    config = write_config(site, {"web": (VIP, "127.0.0.1")})
+    data = yaml.safe_load(config.read_text())
+    data["defaults"]["vip_target"] = "host"
+    data["services"]["web"]["ipv4"]["next_hop"] = "self"
+    config.write_text(yaml.safe_dump(data))
+    with serving(None, "http", "0.0.0.0", PORT), controller(site, config, bridge) as running:
+        wait_route(bird, PREFIX, present=True, running=running)
+        assert PREFIX in lo_addresses(None)
+        assert routes_to(PREFIX) == []
+        os.kill(running.pid, signal.SIGTERM)
+        assert running.wait() == 0, running.log()
+    assert PREFIX not in lo_addresses(None)
+
+
 def test_sigterm_withdraws_drains_and_cleans_up(
     site: Site, bird: Bird, bridge: Path, web: Netns, server: ExitStack
 ) -> None:
