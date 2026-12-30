@@ -1,0 +1,73 @@
+# External routing with a local BIRD peer, fictitious addresses.
+# - BIRD owns the routes: the controller never writes one (routing: external).
+# - Every service runs in a container; every family announces its backend as next hop.
+version: 1
+site: lab-external
+routing:
+  mode: external
+bgp:
+  router_id: 127.0.0.2
+  local_address: 127.0.0.2
+  local_as: 64512
+  hold_time: 30
+  neighbors:
+    - address: 127.0.0.1
+      peer_as: 64512
+      families: [ipv4, ipv6]
+defaults:
+  vip_target: container
+  med: 100
+services:
+  web:
+    healthcheck:
+      scheme: http
+      port: 80
+      host: localhost
+      path: /health
+    ipv4:
+      vip: 10.200.100.30
+      backend: 10.200.60.10
+      next_hop: backend
+    ipv6:
+      vip: fd00:200:100::30
+      backend: fd00:200:60::10
+      next_hop: backend
+  sso:
+    healthcheck:
+      scheme: https
+      port: 443
+      host: sso.example.test
+      path: /-/health/ready/
+      verify_tls: false   # legacy parity; switch to true with a trusted CA after migration
+    ipv4:
+      vip: 10.200.100.31
+      backend: 10.200.60.11
+      next_hop: backend
+    ipv6:
+      vip: fd00:200:100::31
+      backend: fd00:200:60::11
+      next_hop: backend
+  db-proxy:
+    healthcheck:
+      scheme: tcp
+      port: 3306
+    ipv4:
+      vip: 10.200.100.32
+      backend: 10.200.60.20
+      next_hop: backend
+    ipv6:
+      vip: fd00:200:100::32
+      backend: fd00:200:60::20
+      next_hop: backend
+  dns:
+    healthcheck:
+      scheme: tcp
+      port: 53
+    ipv4:
+      vip: 10.200.100.53
+      backend: 10.200.60.150
+      next_hop: backend
+    ipv6:
+      vip: fd00:200:100::53
+      backend: fd00:200:60::150
+      next_hop: backend

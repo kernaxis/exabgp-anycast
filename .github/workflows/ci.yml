@@ -1,0 +1,164 @@
+name: CI
+
+# Pull requests run everything, the image included, with no publication secret. The release
+# workflow calls this one on main and on releases, then tests the image it pushed itself.
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      image:
+        description: Build and test the image locally (the release workflow tests its own push)
+        type: boolean
+        default: true
+
+permissions: {}
+
+# Only pull requests share a group (a new push cancels the old run). Called from the release
+# workflow, every run is its own group: a queued release must never be replaced by another run.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || format('ci-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run pytest -m "not integration"
+
+  # The publication scripts run on the runner's bare python3: test them the same way.
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+  workflow-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # actionlint is built from source by the action.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - uses: kernaxis/ci-actions/workflow-lint@4c73aaf504f009b51ae37c1b46e948b448e957eb # v0.1.0
+
+  # Privileged lab (root, netns, BIRD, ExaBGP) on a disposable GitHub-hosted runner.
+  # No secrets are used; pull_request runs from forks receive none.
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: amd64
+            runner: ubuntu-24.04
+          - platform: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # ExaBGP drops to `nobody` and must still import Python modules after the drop,
+      # so the interpreter and virtualenv live outside the runner's home directory.
+      UV_PYTHON_INSTALL_DIR: /opt/uv-python
+      UV_PROJECT_ENVIRONMENT: /opt/anycast-venv
+      ANYCAST_REQUIRE_INTEGRATION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install lab tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bird2 iproute2 util-linux
+          # The packaged daemon is not part of the lab; each test runs its own BIRD.
+          sudo systemctl disable --now bird || true
+      - name: Prepare world-readable install locations
+        run: sudo install -d -o "$USER" -m 0755 "$UV_PYTHON_INSTALL_DIR" "$UV_PROJECT_ENVIRONMENT"
+      - run: uv sync --locked
+      - name: Run integration tests as root
+        run: >-
+          sudo --preserve-env=ANYCAST_REQUIRE_INTEGRATION
+          "$UV_PROJECT_ENVIRONMENT/bin/pytest" -m integration -v
+          --ignore tests/integration/image
+
+  # The image as built from this revision: contract, end to end against the lab, then Grype.
+  image:
+    if: github.event_name == 'pull_request' || inputs.image
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: amd64
+            runner: ubuntu-24.04
+          - platform: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      ANYCAST_IMAGE: exabgp-anycast:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # identity.py counts commits since the last release tag
+      - name: Compute the build identity
+        run: python3 .github/scripts/identity.py edge >> "$GITHUB_ENV"
+      - name: Build the image
+        run: >-
+          docker build --pull --tag "$ANYCAST_IMAGE"
+          --build-arg VERSION="$VERSION"
+          --build-arg REVISION="$REVISION"
+          --build-arg BUILD_DATE="$BUILD_DATE"
+          --build-arg EXABGP_VERSION="$EXABGP_VERSION"
+          .
+      - name: Verify native architecture
+        env:
+          ARCH: ${{ matrix.platform }}
+        run: test "$(docker image inspect "$ANYCAST_IMAGE" --format '{{.Os}}/{{.Architecture}}')" = "linux/$ARCH"
+      - uses: ./.github/actions/image-tests
+      - name: Scan the image (fixable High and Critical block)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ env.ANYCAST_IMAGE }}
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table

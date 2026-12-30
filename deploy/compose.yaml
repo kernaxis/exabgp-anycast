@@ -1,0 +1,25 @@
+# One controller per host, next to the containers it serves. Fictitious values: copy next to
+# ./config/config.yaml on the host (see examples/ for configurations) and pin the image by digest.
+services:
+  anycast:
+    # Production: ghcr.io/kernaxis/exabgp-anycast:X.Y.Z@sha256:<digest of that release>
+    # Select a published multi-platform release; 0.2.0 is the intended first one.
+    image: ghcr.io/kernaxis/exabgp-anycast:0.2.0
+    # The image's ENTRYPOINT is tini: no `init: true`, it would only add a second init.
+    network_mode: host
+    cap_add: [NET_ADMIN, SYS_ADMIN] # VIPs and routes; entering the containers' namespaces
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run/anycast # generated ExaBGP configuration, bridge socket, heartbeat (healthcheck)
+      - /tmp
+    volumes:
+      # A directory, not the file alone: editors and `git pull` replace the file, and a bind
+      # mount of a single file keeps showing the old inode.
+      - ./config:/config:ro
+      # rslave: namespaces of containers started after the controller must appear here too.
+      - /var/run/docker/netns:/host-netns:ro,rslave
+      # applied.json and the instance lock: what the controller owns survives a restart.
+      - ./state:/var/lib/anycast
+    # SIGTERM withdraws, waits drain_timeout, stops ExaBGP and cleans up: leave it the time.
+    stop_grace_period: 60s

@@ -1,0 +1,32 @@
+name: image-tests
+description: >-
+  Run tests/integration/image as root against the image named by $ANYCAST_IMAGE: contract,
+  then end to end with BIRD and a lab namespace on the runner. Needs a checkout and a
+  disposable runner (root, network namespaces, host-network containers).
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false # also runs in the release workflow: no cache to poison
+    - name: Install lab tools
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends bird2 iproute2 util-linux
+        sudo systemctl disable --now bird || true
+    - name: Prepare the test environment
+      shell: bash
+      env:
+        UV_PYTHON_INSTALL_DIR: /opt/uv-python
+        UV_PROJECT_ENVIRONMENT: /opt/anycast-venv
+      run: |
+        sudo install -d -o "$USER" -m 0755 "$UV_PYTHON_INSTALL_DIR" "$UV_PROJECT_ENVIRONMENT"
+        uv sync --locked
+    - name: Run the image tests as root
+      shell: bash
+      env:
+        ANYCAST_REQUIRE_INTEGRATION: "1"
+      run: >-
+        sudo --preserve-env=ANYCAST_REQUIRE_INTEGRATION,ANYCAST_IMAGE
+        /opt/anycast-venv/bin/pytest tests/integration/image -v

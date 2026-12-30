@@ -1,0 +1,116 @@
+name: Build and verify platform
+
+on:
+  workflow_call:
+    inputs:
+      architecture:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+      build_date:
+        required: true
+        type: string
+      exabgp_version:
+        required: true
+        type: string
+      channel:
+        required: true
+        type: string
+    outputs:
+      digest:
+        value: ${{ jobs.image.outputs.digest }}
+
+permissions: {}
+
+jobs:
+  image:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.revision }}
+      - name: Validate runner and build identity
+        env:
+          ARCH: ${{ inputs.architecture }}
+          REVISION: ${{ inputs.revision }}
+          VERSION: ${{ inputs.version }}
+          BUILD_DATE: ${{ inputs.build_date }}
+          EXABGP_VERSION: ${{ inputs.exabgp_version }}
+        run: |
+          case "$ARCH:$(uname -m)" in
+            amd64:x86_64|arm64:aarch64) ;;
+            *) echo "::error::not a native runner"; exit 1 ;;
+          esac
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          echo "GHCR_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          printf '%s\n' "VERSION=$VERSION" "REVISION=$REVISION" "BUILD_DATE=$BUILD_DATE" "EXABGP_VERSION=$EXABGP_VERSION" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push candidate manifest by digest
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ inputs.architecture }}
+          pull: true
+          provenance: false
+          sbom: false
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ env.REVISION }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+            EXABGP_VERSION=${{ env.EXABGP_VERSION }}
+          outputs: type=image,name=${{ env.GHCR_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Pull and verify exact candidate
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          ARCH: ${{ inputs.architecture }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="$GHCR_IMAGE@$DIGEST"
+          docker pull --platform "linux/$ARCH" "$image"
+          test "$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')" = "linux/$ARCH"
+          echo "ANYCAST_IMAGE=$image" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/image-tests
+      - name: Scan the exact platform candidate (fixable High and Critical block)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ env.ANYCAST_IMAGE }}
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+      - name: CycloneDX report
+        if: inputs.channel == 'release'
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ env.ANYCAST_IMAGE }}
+          fail-build: false
+          output-format: cyclonedx-json
+          output-file: sbom-${{ inputs.architecture }}.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.channel == 'release'
+        with:
+          name: sbom-${{ github.run_attempt }}-${{ inputs.architecture }}
+          path: sbom-${{ inputs.architecture }}.cdx.json
+          if-no-files-found: error
+          retention-days: 7

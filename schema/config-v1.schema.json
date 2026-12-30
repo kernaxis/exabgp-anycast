@@ -1,0 +1,544 @@
+{
+  "$defs": {
+    "BgpInput": {
+      "additionalProperties": false,
+      "properties": {
+        "hold_time": {
+          "maximum": 65535,
+          "minimum": 0,
+          "title": "Hold Time",
+          "type": "integer"
+        },
+        "local_address": {
+          "anyOf": [
+            {
+              "format": "ipv4",
+              "type": "string"
+            },
+            {
+              "format": "ipv6",
+              "type": "string"
+            }
+          ],
+          "title": "Local Address"
+        },
+        "local_as": {
+          "maximum": 4294967294,
+          "minimum": 1,
+          "title": "Local As",
+          "type": "integer"
+        },
+        "neighbors": {
+          "items": {
+            "$ref": "#/$defs/NeighborInput"
+          },
+          "minItems": 1,
+          "title": "Neighbors",
+          "type": "array"
+        },
+        "router_id": {
+          "format": "ipv4",
+          "title": "Router Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "router_id",
+        "local_address",
+        "local_as",
+        "hold_time",
+        "neighbors"
+      ],
+      "title": "BgpInput",
+      "type": "object"
+    },
+    "DefaultsInput": {
+      "additionalProperties": false,
+      "properties": {
+        "healthcheck": {
+          "$ref": "#/$defs/HealthcheckPatch"
+        },
+        "med": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 100,
+          "title": "Med"
+        },
+        "vip_target": {
+          "$ref": "#/$defs/VipTarget"
+        }
+      },
+      "title": "DefaultsInput",
+      "type": "object"
+    },
+    "DnsPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_answers": {
+          "items": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Expected Answers",
+          "type": "array"
+        },
+        "expected_rcode": {
+          "$ref": "#/$defs/DnsRcode"
+        },
+        "fallback_tcp": {
+          "title": "Fallback Tcp",
+          "type": "boolean"
+        },
+        "name": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "transport": {
+          "enum": [
+            "udp",
+            "tcp"
+          ],
+          "title": "Transport",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/DnsType"
+        }
+      },
+      "title": "DnsPatch",
+      "type": "object"
+    },
+    "DnsRcode": {
+      "enum": [
+        "NOERROR",
+        "NXDOMAIN",
+        "SERVFAIL",
+        "REFUSED"
+      ],
+      "type": "string"
+    },
+    "DnsType": {
+      "enum": [
+        "A",
+        "AAAA",
+        "CAA",
+        "CNAME",
+        "MX",
+        "NS",
+        "PTR",
+        "SOA",
+        "SRV",
+        "TXT"
+      ],
+      "type": "string"
+    },
+    "ExpectedStatusPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "maximum": 599,
+          "minimum": 100,
+          "title": "Max",
+          "type": "integer"
+        },
+        "min": {
+          "maximum": 599,
+          "minimum": 100,
+          "title": "Min",
+          "type": "integer"
+        }
+      },
+      "title": "ExpectedStatusPatch",
+      "type": "object"
+    },
+    "Family": {
+      "enum": [
+        "ipv4",
+        "ipv6"
+      ],
+      "type": "string"
+    },
+    "FamilyInput": {
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "format": "ipv4",
+              "type": "string"
+            },
+            {
+              "format": "ipv6",
+              "type": "string"
+            }
+          ],
+          "title": "Backend"
+        },
+        "healthcheck": {
+          "$ref": "#/$defs/HealthcheckPatch"
+        },
+        "med": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Med"
+        },
+        "next_hop": {
+          "anyOf": [
+            {
+              "enum": [
+                "backend",
+                "self"
+              ],
+              "type": "string"
+            },
+            {
+              "format": "ipv4",
+              "type": "string"
+            },
+            {
+              "format": "ipv6",
+              "type": "string"
+            }
+          ],
+          "title": "Next Hop"
+        },
+        "routing": {
+          "$ref": "#/$defs/RoutingInput"
+        },
+        "vip": {
+          "anyOf": [
+            {
+              "format": "ipv4",
+              "type": "string"
+            },
+            {
+              "format": "ipv6",
+              "type": "string"
+            }
+          ],
+          "title": "Vip"
+        },
+        "vip_target": {
+          "$ref": "#/$defs/VipTarget"
+        }
+      },
+      "required": [
+        "vip",
+        "backend",
+        "next_hop"
+      ],
+      "title": "FamilyInput",
+      "type": "object"
+    },
+    "HealthcheckPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "ca_file": {
+          "maxLength": 200,
+          "title": "Ca File",
+          "type": "string"
+        },
+        "cycle_timeout": {
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "title": "Cycle Timeout",
+          "type": "number"
+        },
+        "dns": {
+          "$ref": "#/$defs/DnsPatch"
+        },
+        "expected_status": {
+          "$ref": "#/$defs/ExpectedStatusPatch"
+        },
+        "fall": {
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Fall",
+          "type": "integer"
+        },
+        "fast_interval": {
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "title": "Fast Interval",
+          "type": "number"
+        },
+        "host": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Host",
+          "type": "string"
+        },
+        "interval": {
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "title": "Interval",
+          "type": "number"
+        },
+        "path": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "probe_timeout": {
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "title": "Probe Timeout",
+          "type": "number"
+        },
+        "rise": {
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Rise",
+          "type": "integer"
+        },
+        "scheme": {
+          "$ref": "#/$defs/Scheme"
+        },
+        "verify_tls": {
+          "title": "Verify Tls",
+          "type": "boolean"
+        }
+      },
+      "title": "HealthcheckPatch",
+      "type": "object"
+    },
+    "NeighborInput": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "anyOf": [
+            {
+              "format": "ipv4",
+              "type": "string"
+            },
+            {
+              "format": "ipv6",
+              "type": "string"
+            }
+          ],
+          "title": "Address"
+        },
+        "families": {
+          "items": {
+            "$ref": "#/$defs/Family"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "title": "Families",
+          "type": "array"
+        },
+        "peer_as": {
+          "maximum": 4294967294,
+          "minimum": 1,
+          "title": "Peer As",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "address",
+        "peer_as",
+        "families"
+      ],
+      "title": "NeighborInput",
+      "type": "object"
+    },
+    "RoutingInput": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/RoutingMode"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "RoutingInput",
+      "type": "object"
+    },
+    "RoutingMode": {
+      "enum": [
+        "managed",
+        "external"
+      ],
+      "type": "string"
+    },
+    "RuntimeInput": {
+      "additionalProperties": false,
+      "properties": {
+        "drain_timeout": {
+          "default": 5.0,
+          "maximum": 300,
+          "minimum": 0,
+          "title": "Drain Timeout",
+          "type": "number"
+        },
+        "generated_dir": {
+          "default": "/run/anycast",
+          "maxLength": 200,
+          "title": "Generated Dir",
+          "type": "string"
+        },
+        "namespace_dir": {
+          "default": "/host-netns",
+          "maxLength": 200,
+          "title": "Namespace Dir",
+          "type": "string"
+        },
+        "probe_concurrency": {
+          "default": 8,
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Probe Concurrency",
+          "type": "integer"
+        },
+        "route_protocol": {
+          "default": 200,
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Route Protocol",
+          "type": "integer"
+        },
+        "state_dir": {
+          "default": "/var/lib/anycast",
+          "maxLength": 200,
+          "title": "State Dir",
+          "type": "string"
+        }
+      },
+      "title": "RuntimeInput",
+      "type": "object"
+    },
+    "Scheme": {
+      "enum": [
+        "tcp",
+        "http",
+        "https",
+        "dns"
+      ],
+      "type": "string"
+    },
+    "ServiceInput": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "healthcheck": {
+          "$ref": "#/$defs/HealthcheckPatch"
+        },
+        "ipv4": {
+          "$ref": "#/$defs/FamilyInput"
+        },
+        "ipv6": {
+          "$ref": "#/$defs/FamilyInput"
+        },
+        "med": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Med"
+        },
+        "routing": {
+          "$ref": "#/$defs/RoutingInput"
+        },
+        "vip_target": {
+          "$ref": "#/$defs/VipTarget"
+        }
+      },
+      "title": "ServiceInput",
+      "type": "object"
+    },
+    "VipTarget": {
+      "enum": [
+        "host",
+        "container"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "bgp": {
+      "$ref": "#/$defs/BgpInput"
+    },
+    "defaults": {
+      "$ref": "#/$defs/DefaultsInput"
+    },
+    "routing": {
+      "$ref": "#/$defs/RoutingInput"
+    },
+    "runtime": {
+      "$ref": "#/$defs/RuntimeInput"
+    },
+    "services": {
+      "maxProperties": 64,
+      "minProperties": 1,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,62}$": {
+          "$ref": "#/$defs/ServiceInput"
+        }
+      },
+      "title": "Services",
+      "type": "object"
+    },
+    "site": {
+      "pattern": "^[a-z][a-z0-9_-]{0,62}$",
+      "title": "Site",
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "site",
+    "routing",
+    "bgp",
+    "services"
+  ],
+  "title": "exabgp-anycast configuration, version 1",
+  "type": "object"
+}

@@ -1,0 +1,41 @@
+# Version updates run on the 1st and 15th (UTC); Dependabot has no native fortnightly interval.
+# A 7-day cooldown leaves time for a bad release to be pulled before it is proposed.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: cron
+      cronjob: "0 5 1,15 * *"
+    cooldown:
+      default-days: 7
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+  # uv itself, installed with hashes in the image's build stage only.
+  - package-ecosystem: pip
+    directory: /docker
+    schedule:
+      interval: cron
+      cronjob: "0 5 1,15 * *"
+    cooldown:
+      default-days: 7
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/image-tests"]
+    schedule:
+      interval: cron
+      cronjob: "0 5 1,15 * *"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  # The python base image, pinned by digest in both stages. A newer base may need a newer
+  # DEBIAN_SNAPSHOT: run .github/scripts/debian_snapshot.py on the Dependabot branch.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: cron
+      cronjob: "0 5 1,15 * *"
+    cooldown:
+      default-days: 7

@@ -1,0 +1,5 @@
+rules:
+  # `uses: $/...` is not understood by the actionlint pinned in kernaxis/ci-actions (1.7.12),
+  # which rejects it: keep `./...` until both linters accept the new syntax.
+  self-repository:
+    disable: true

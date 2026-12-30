@@ -1,0 +1,204 @@
+name: Release
+
+# Native build and verification of both platform digests, then assemble and promote one index.
+# Explicit repository variable enables publication; no registry write on the initial import.
+#   push to main          -> sha-<commit> and edge, then optional edge retention
+#   Run workflow (main)   -> X.Y.Z, aliases latest / X / X.Y, then tag vX.Y.Z and GitHub release
+#   push of a vX.Y.Z tag  -> the same, for a tag created by hand
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version X.Y.Z to release from main (tag vX.Y.Z is created once published)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  ci:
+    if: vars.PUBLISH_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    with:
+      image: false # both platform jobs test the pushed digests instead
+
+  identity:
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      channel: ${{ steps.identity.outputs.CHANNEL }}
+      version: ${{ steps.identity.outputs.VERSION }}
+      revision: ${{ steps.identity.outputs.REVISION }}
+      build_date: ${{ steps.identity.outputs.BUILD_DATE }}
+      exabgp_version: ${{ steps.identity.outputs.EXABGP_VERSION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Compute the build identity
+        id: identity
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::only commits of main are released"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch ]]; then
+            python3 .github/scripts/identity.py edge >> "$GITHUB_OUTPUT"
+          else
+            python3 .github/scripts/identity.py release "${INPUT_VERSION:-$GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+  amd64:
+    needs: identity
+    uses: ./.github/workflows/release-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      architecture: amd64
+      runner: ubuntu-24.04
+      version: ${{ needs.identity.outputs.version }}
+      revision: ${{ needs.identity.outputs.revision }}
+      build_date: ${{ needs.identity.outputs.build_date }}
+      exabgp_version: ${{ needs.identity.outputs.exabgp_version }}
+      channel: ${{ needs.identity.outputs.channel }}
+
+  arm64:
+    needs: identity
+    uses: ./.github/workflows/release-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      architecture: arm64
+      runner: ubuntu-24.04-arm
+      version: ${{ needs.identity.outputs.version }}
+      revision: ${{ needs.identity.outputs.revision }}
+      build_date: ${{ needs.identity.outputs.build_date }}
+      exabgp_version: ${{ needs.identity.outputs.exabgp_version }}
+      channel: ${{ needs.identity.outputs.channel }}
+
+  publish:
+    needs: [identity, amd64, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # GHCR tags, and deletion of obsolete edge builds
+    # Promotions recompute every alias from what is published: run them one at a time.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    outputs:
+      digest: ${{ steps.assemble.outputs.digest }}
+    env:
+      CHANNEL: ${{ needs.identity.outputs.channel }}
+      VERSION: ${{ needs.identity.outputs.version }}
+      REVISION: ${{ needs.identity.outputs.revision }}
+      AMD64_DIGEST: ${{ needs.amd64.outputs.digest }}
+      ARM64_DIGEST: ${{ needs.arm64.outputs.digest }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      DOCKERHUB_REPOSITORY_NAME: ${{ secrets.DOCKERHUB_REPOSITORY_NAME }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, for edge
+      - name: Image names
+        run: |
+          echo "GHCR_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "REPO_OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+          name=${GITHUB_REPOSITORY#*/}
+          echo "REPO_NAME=${name,,}" >> "$GITHUB_ENV"
+          # Docker Hub only when its credentials are configured.
+          if [[ -n "$DOCKERHUB_USERNAME" && -n "$DOCKERHUB_TOKEN" ]]; then
+            echo "DOCKERHUB_IMAGE=${DOCKERHUB_REPOSITORY_NAME:-$DOCKERHUB_USERNAME/${name,,}}" >> "$GITHUB_ENV"
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: env.DOCKERHUB_IMAGE != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+      - name: Assemble and publish the verified platform manifests
+        id: assemble
+        run: python3 .github/scripts/publish.py multiarch
+      - name: Recompute the moving tags
+        env:
+          GH_TOKEN: ${{ github.token }} # lists the versions published in GHCR
+        run: python3 .github/scripts/publish.py aliases
+      - name: Keep the 20 newest edge builds
+        if: env.CHANNEL == 'edge' && vars.PRUNE_EDGE_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/prune.py
+
+  release:
+    needs: [identity, publish]
+    if: needs.identity.outputs.channel == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the vX.Y.Z tag and the GitHub release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.identity.outputs.version }}
+      REVISION: ${{ needs.identity.outputs.revision }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - name: Image name
+        run: echo "GHCR_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      # Created only now, once the image is published: a tag never names an unpublished release.
+      # Made with GITHUB_TOKEN, it does not trigger this workflow again.
+      - name: Create or check the release tag
+        # matching-refs answers 200 with a list, empty when the tag is absent: any error fails the
+        # step. (`git/ref` answers 404 instead, and `gh api` prints the error body on stdout.)
+        run: |
+          found=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$VERSION" \
+            --jq ".[] | select(.ref == \"refs/tags/v$VERSION\") | .object | \"\(.type) \(.sha)\"")
+          if [[ -z "$found" ]]; then
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$REVISION"
+            exit 0
+          fi
+          read -r type sha <<< "$found"
+          if [[ "$type" == tag ]]; then # annotated: the commit is behind the tag object
+            sha=$(gh api "repos/$GH_REPO/git/tags/$sha" --jq .object.sha)
+          fi
+          if [[ "$sha" != "$REVISION" ]]; then
+            echo "::error::v$VERSION exists on $sha, not on $REVISION"
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-${{ github.run_attempt }}-*
+          merge-multiple: true
+      - name: Confirm both platform reports
+        run: |
+          test -s sbom-amd64.cdx.json
+          test -s sbom-arm64.cdx.json
+      - name: Create the GitHub release
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "release v$VERSION already exists"
+            exit 0
+          fi
+          gh release create "v$VERSION" sbom-amd64.cdx.json sbom-arm64.cdx.json --verify-tag --title "exabgp-anycast $VERSION" \
+            --notes "Image: \`$GHCR_IMAGE:$VERSION\` (\`$GHCR_IMAGE@$DIGEST\`). CycloneDX reports: amd64 and arm64, attached."
