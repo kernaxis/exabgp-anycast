@@ -4,7 +4,7 @@
 # Debian slim, digest-pinned: privileged Linux network work wants a predictable glibc runtime more
 # than a smaller image. Dependabot (docker ecosystem) updates both FROM lines together.
 
-FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS build
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     UV_PROJECT_ENVIRONMENT=/opt/anycast \
@@ -24,7 +24,7 @@ ARG VERSION=
 RUN if [ -n "$VERSION" ]; then uv version --frozen "$VERSION"; fi && \
     uv sync --frozen --no-dev --no-editable
 
-FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 # Debian packages come from snapshot.debian.org at this date: the image's Debian content depends
 # on the base digest, this date and this file, never on the day of the build. `upgrade` then
