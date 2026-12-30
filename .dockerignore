@@ -1,0 +1,9 @@
+# Allowlist: the image is built from the package sources and the lockfile only.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/
+!docker/build-requirements.txt
+**/__pycache__

@@ -1,0 +1,36 @@
+# External routing, single service, fictitious addresses.
+# Shows the semantic DNS check, available in V1 but enabled only after migration (D12).
+version: 1
+site: lab-single
+routing:
+  mode: external
+bgp:
+  router_id: 127.0.0.2
+  local_address: 127.0.0.2
+  local_as: 64512
+  hold_time: 30
+  neighbors:
+    - address: 127.0.0.1
+      peer_as: 64512
+      families: [ipv4, ipv6]
+defaults:
+  vip_target: container
+services:
+  dns:
+    healthcheck:
+      scheme: dns
+      port: 53
+      dns:
+        name: health.example.test.
+        type: A
+        transport: udp
+        expected_rcode: NOERROR
+        expected_answers: [192.0.2.42]
+    ipv4:
+      vip: 10.200.100.53
+      backend: 10.200.61.150
+      next_hop: backend
+    ipv6:
+      vip: fd00:200:100::53
+      backend: fd00:200:61::150
+      next_hop: backend

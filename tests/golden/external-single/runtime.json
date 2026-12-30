@@ -1,0 +1,94 @@
+{
+  "bgp": {
+    "hold_time": 30,
+    "local_address": "127.0.0.2",
+    "local_as": 64512,
+    "neighbor": {
+      "address": "127.0.0.1",
+      "families": [
+        "ipv4",
+        "ipv6"
+      ],
+      "peer_as": 64512
+    },
+    "router_id": "127.0.0.2"
+  },
+  "format": 1,
+  "runtime": {
+    "drain_timeout": 5.0,
+    "generated_dir": "/run/anycast",
+    "namespace_dir": "/host-netns",
+    "probe_concurrency": 8,
+    "route_protocol": 200,
+    "state_dir": "/var/lib/anycast"
+  },
+  "services": [
+    {
+      "enabled": true,
+      "families": [
+        {
+          "backend": "10.200.61.150",
+          "family": "ipv4",
+          "healthcheck": {
+            "cycle_timeout": 4.0,
+            "dns": {
+              "expected_answers": [
+                "192.0.2.42"
+              ],
+              "expected_rcode": "NOERROR",
+              "fallback_tcp": true,
+              "name": "health.example.test.",
+              "transport": "udp",
+              "type": "A"
+            },
+            "fall": 2,
+            "fast_interval": 1.0,
+            "interval": 5.0,
+            "port": 53,
+            "probe_timeout": 3.0,
+            "rise": 2,
+            "scheme": "dns"
+          },
+          "med": 100,
+          "next_hop": "10.200.61.150",
+          "routing_mode": "external",
+          "service": "dns",
+          "vip": "10.200.100.53",
+          "vip_target": "container"
+        },
+        {
+          "backend": "fd00:200:61::150",
+          "family": "ipv6",
+          "healthcheck": {
+            "cycle_timeout": 4.0,
+            "dns": {
+              "expected_answers": [
+                "192.0.2.42"
+              ],
+              "expected_rcode": "NOERROR",
+              "fallback_tcp": true,
+              "name": "health.example.test.",
+              "transport": "udp",
+              "type": "A"
+            },
+            "fall": 2,
+            "fast_interval": 1.0,
+            "interval": 5.0,
+            "port": 53,
+            "probe_timeout": 3.0,
+            "rise": 2,
+            "scheme": "dns"
+          },
+          "med": 100,
+          "next_hop": "fd00:200:61::150",
+          "routing_mode": "external",
+          "service": "dns",
+          "vip": "fd00:200:100::53",
+          "vip_target": "container"
+        }
+      ],
+      "name": "dns"
+    }
+  ],
+  "site": "lab-single"
+}
