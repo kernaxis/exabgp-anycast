@@ -74,7 +74,7 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - uses: kernaxis/ci-actions/workflow-lint@4c73aaf504f009b51ae37c1b46e948b448e957eb # v0.1.0
+      - uses: kernaxis/ci-actions/workflow-lint@9d6f20ba750a57b1aa1bb2a4de4e0b469e7384bf # v0.2.0
 
   # Privileged lab (root, netns, BIRD, ExaBGP) on a disposable GitHub-hosted runner.
   # No secrets are used; pull_request runs from forks receive none.
